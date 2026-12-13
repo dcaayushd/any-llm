@@ -6,7 +6,6 @@ import base64
 import importlib
 import os
 import re
-import time
 import warnings
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypeVar, cast, overload
@@ -2504,15 +2503,24 @@ class AnyLLM(FilesMixin, ABC):
             TimeoutError: If the job is still running after `timeout` seconds.
 
         """
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            job = await self.aretrieve_video(video_id, **kwargs)
-            if job.done:
-                return job
-            if deadline is not None and time.monotonic() >= deadline:
-                msg = f"Video job {video_id} is still {job.status} after {timeout} seconds."
-                raise TimeoutError(msg)
-            await asyncio.sleep(poll_interval)
+        last_status: str | None = None
+        poll_timeout = asyncio.timeout(timeout)
+        try:
+            async with poll_timeout:
+                while True:
+                    job = await self.aretrieve_video(video_id, **kwargs)
+                    if job.done:
+                        return job
+                    last_status = job.status
+                    await asyncio.sleep(poll_interval)
+        except TimeoutError:
+            if not poll_timeout.expired():
+                raise
+            if last_status is None:
+                msg = f"Video job {video_id} did not finish after {timeout} seconds."
+            else:
+                msg = f"Video job {video_id} is still {last_status} after {timeout} seconds."
+            raise TimeoutError(msg) from None
 
     def download_video(self, output: VideoOutput, **kwargs: Any) -> bytes:
         """Download a generated video synchronously.
